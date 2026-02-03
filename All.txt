@@ -1,0 +1,381 @@
+% plotDiffractionExample
+% ├─ Grid_Creation
+% ├─ Source_Gen
+% ├─ prop_RS_channel
+% ├─ RX_pos
+% ├─ OB
+% └─ BeamPropagation1D
+%     ├─ Wavefront_Structure
+%     │   └─ aperture1D (applies aperture window)
+%     ├─ Steering_Weight
+%     │   ├─ FocusedSteeringVector
+%     │   └─ (uses steervec when Beamtype is Gaussian/Bessel)
+%     └─ prop_RS_cal (inside loop)
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Define scenario parameters
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+zmin = 0.001;
+zmax = 0.5;
+z_length = 500;
+freq = 120;
+W0 = 200; % in mm
+
+% Beamtype = 'Airy';
+Beamtype = 'Gaussian_BFocusing';
+
+Y_bound = 2; % in m
+Y_view = 0.25; % in m
+OBA = true;
+E0 = 1;
+
+M_par = [0.13, 0.005, 0.02, 0.05]; % Blockage Information
+RX_par = [0.28, 0.008, 1e-5, 0.025]; % Receiver Information
+focal_BF = sqrt((RX_par(1))^2 + (RX_par(2))^2);
+steering_BF = atand(RX_par(2)/RX_par(1));
+
+%% Airy Beam Parameters(Fig. S2), curvature/focal length/steering angle
+B = 6.7507; 
+focal = 0.1;
+steering_angle = 5.45;
+
+RX_info = [RX_par(2), RX_par(1), RX_par(3), RX_par(4)]; % [location(Y,Z), width, height]
+freq = freq*1e9;
+%% build the z–grid (Z) and transverse grid (Y) and return the physical length L and resolution res
+[L,Y,Z,res] = Grid_Creation(freq,zmin,zmax,z_length,Y_bound);
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Generate the initial source field across the aperture (E)
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+E = Source_Gen(Beamtype,'Planar',E0,res,zmin,W0,Y); % generates an electric field distribution
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Compute the RS transfer function H
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+z_res = abs(Z(2) - Z(1)); 
+H = prop_RS_channel(res, L, freq, z_res);
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% convert the receiver/blocker geometry into grid indices
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+RX_idx = RX_pos(RX_info,Y,Z);
+
+if(OBA)
+    M = OB(Z,Y,M_par(1),M_par(2),M_par(3),M_par(4));
+else
+    M = ones(res,z_length);
+end
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Beam propagation along Z
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% E: Airy beam E-field distribution, E_tx(x,y,0), the initial E-field.
+% W0: minimum beam width.
+% M: 0/1 matrix to define the exclusion (that's the blockage).
+% H: H(fx), convolution kernel in frequency domain, represents propagated complex E-field
+%    according to RS integral.
+% Y: the transverse coordinates for RX grid.
+% Z: the propagation direction coordinates for RX grid.
+% RX_idx: the receiver's location and dimensions (width, height) on RX grid
+E_matrix = BeamPropagation1D(Beamtype,steering_angle,E,W0,M,H,freq,Y,Z,focal,RX_idx,B);
+% E_matrix: the electric field values at different points along the propagation path.
+
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%% Plot
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+figure
+surface(Z,Y,abs(E_matrix).^2)
+shading interp
+colorbar
+xlim([0, 0.5])
+xticks(0:0.1:0.5)
+colormap(hot)
+% title('Propagation Profile (E-Field Power)')
+ylabel('Transverse [m]')
+xlabel('Propagation [m]')
+ylim([-Y_view Y_view])
+caxis([0 10])
+colorbar off
+grid off
+axis square;
+% axis off
+hold on
+set(gca,'Linewidth',2,'Fontname','Calibri','FontSize',18);
+
+%% plot RX based on the location(Y,Z)
+plot3(RX_par(1), RX_par(2), 1e10, 'square', 'MarkerSize', 18, 'MarkerFaceColor', 'w', 'LineWidth', 4)
+
+if OBA == true
+    x = [M_par(1) + M_par(3)/2, M_par(1) - M_par(3)/2, M_par(1) - M_par(3)/2, M_par(1) + M_par(3)/2, M_par(1) + M_par(3)/2];
+    y = [M_par(2) - M_par(4)/2, M_par(2) - M_par(4)/2, M_par(2) + M_par(4)/2, M_par(2) + M_par(4)/2, M_par(2) - M_par(4)/2];
+    plot3(x, y, [1e10, 1e10, 1e10, 1e10, 1e10], 'w', 'LineWidth', 3)
+end
+
+
+
+%% funcstions
+function [L,Y,Z,res] = Grid_Creation(freq,zmin,zmax,z_length,Y_bound,varargin)
+    %% Do not Touch
+    if(~isempty(varargin))
+        z_metric = 'manual';
+        res = varargin{1};
+        disp('Transverse (Y) Resolution Manually Configured')
+    else
+        c =  physconst('LightSpeed');
+        lambda = c./(freq);
+        z_metric = 'critical';
+    end
+    %% coordinates points creation
+    Z = linspace(zmin,zmax,z_length);
+%     Z = single(Z);
+    if(strcmp(z_metric,'manual'))
+%         res= 1000;
+        Y= linspace(-Y_bound,Y_bound,res)';
+%         Y = single(Y);
+        L = Y_bound*2;
+    elseif(strcmp(z_metric,'critical'))
+        z_critical = (lambda*zmax/(2*Y_bound));
+        end_lengths = round(Y_bound/z_critical);
+        Y  = (-end_lengths*z_critical:z_critical:end_lengths*z_critical)';
+        L = end_lengths*z_critical*2;
+        res = length(Y);
+    end
+end
+
+
+function E = Source_Gen(Beamtype,Source,E0,res,z0,W0,Y)
+    if(strcmp(Source,"Planar"))
+        E = E0*ones(res,1);
+    elseif(strcmp(Source,"Gaussian") || strcmp(Beamtype,"Gaussian")) 
+        zr = 0.5*k*(W0)^2; %Rayleigh length or Rayleigh range
+        W = W0*sqrt(1+(z0/zr).^2);
+        R = z0.*(1+(zr./z0).^2);  %radius of curvature;
+        %R = Inf; %% Assume planar
+        xi = atan(z0./zr);         % Gouy-Phase
+        E = E0*W0./W.*exp(-Y.^2./W.^2).*exp(-1i*(k*z0+k*Y.^2./(2*R)-xi));
+    end
+end
+
+
+function [H,fx] = prop_RS_channel(res, L,freq, z)
+%     """Compute diffracted field with the Rayleigh-Sommerfeld propagation using
+%     the transfer function.
+% 
+%     Parameters
+%     ----------
+%     u1: 
+%         2D field in source plane
+%     L : float
+%         Length and Width of system (transverse direction)
+%     wlen : 
+%         wavelength
+%     z : 
+%         z_res, unit resolution over which field is propagated
+
+%     Returns
+%     -------
+%     numpy.array
+%         The propagated complex field at location z (relative to source plane)
+%     ""
+
+    dx = L/res;  % dx -> y_res, the unit resulotion on Y
+    c =  physconst('LightSpeed');
+    wlen = c./freq;
+    k = (2*pi)/wlen; % calculate k - wavenumber
+    
+    % Define frequency domain
+    M = res;  % res is the resolution in the transverse direction
+    fx=((1/(dx))*((-(M-1)/2:(M-1)/2)/(M-1))).';
+    % Convolution kernel in frequency domain (is derived from the RS integral formula)
+    H = exp(1i*k*z.*sqrt(1-(wlen.*fx).^2));
+
+    % H is a convolution kernel in the frequency domain, as it represents 
+    % the propagation effects of the wave according to the Rayleigh-Sommerfeld integral. 
+    % H describes how different frequency components of the input field contribute to 
+    % the output field at a distance z. H can be considered a function of spatial frequency, 
+    % which can be denoted as H(fx) or H(x)
+end
+
+
+function RX_idx = RX_pos(RX_info,Y,Z)
+    rxLoc = RX_info(1:2);
+    rx_width = RX_info(3);
+    rx_height = RX_info(4);
+    [~, rx_zstart] = min(abs((rxLoc(2) - rx_width/2)- Z));
+    [~, rx_zend] = min(abs((rxLoc(2) + rx_width/2)- Z)) ;
+    [~, rx_ystart] = min(abs((rxLoc(1) - rx_height/2)- Y));
+    [~, rx_yend] = min(abs((rxLoc(1) + rx_height/2)- Y)) ;
+    RX_idx = [rx_ystart,rx_yend,rx_zstart,rx_zend];
+    if(rx_zstart == 1)
+        disp('Warning, RX placed at exact location of Array')
+    end
+end
+
+
+function M = OB(Z,Y,z0,y0,Lz,Ly)
+    M = ones(length(Y),length(Z));
+    Y_top_limit = Ly/2 + y0;
+    Y_bottom_limit = -Ly/2 + y0;
+    [~,Y_top_idx] = min(abs(Y_top_limit - Y));
+    [~,Y_bottom_idx] = min(abs(Y_bottom_limit - Y));
+
+    Z_top_limit = Lz/2 + z0;
+    Z_bottom_limit = -Lz/2 + z0;
+    [~,Z_top_idx] = min(abs(Z_top_limit - Z));
+    [~,Z_bottom_idx] = min(abs(Z_bottom_limit - Z));
+
+    M(Y_bottom_idx:Y_top_idx,Z_bottom_idx:Z_top_idx) = zeros(Y_top_idx-Y_bottom_idx + 1,Z_top_idx-Z_bottom_idx + 1);
+end
+
+
+%% Wavefront Dependent Parameter Settings (MUST BE Entered in this specfic order)
+%     %% Bessel Beam Settings
+%     n: refractive index 
+%     refracting_angle: cone angle of axicon
+% 
+%     %% Gaussian Focusing Setiings
+%     focal: focus distance of the lens
+% 
+%     %% Airy Settings
+%     focal: focus distance of the lens
+%     B: Curvature Parameter
+function E_maxtrix = BeamPropagation1D(Beamtype,steering_angle,E,W0,M,H,freq,Y,Z,focal,RX_idx,varargin)
+    %% Fixed settings
+%     E0= 1;
+    WF_gen = 'Rayleigh_mode';
+    %WF_gen = 'fresnel_mode';
+    %% Source
+    Source = "Planar";
+    %Source = "Gaussian";
+    %% Do Not Touch
+    W0 = W0*1e-3;
+    %z0 = Z(1);
+    c =  physconst('LightSpeed');
+    lambda = c./freq;
+    %k = (2*pi)/lambda;
+    dy = abs(Y(1) - Y(2));
+    res = length(Y);
+    z_res = abs(Z(2) - Z(1));
+
+    z_length = length(Z);
+    %% Determine RX Location
+ 
+    rx_ystart = RX_idx(1);
+    rx_yend   = RX_idx(2);
+    rx_zstart = RX_idx(3);
+    %rx_zend   = RX_idx(4);
+
+    %% Check that Fresnel Condition is being fullfilled
+    if(strcmp(WF_gen,'fresnel_mode'))
+        zcondition = (res*(dy)^2)/lambda;
+        if (z_res <= zcondition)
+            disp('Fresnel Condition Step Size Fullfilled')
+        else
+            disp('Fresnel Condition Step Size Not Fullfilled')
+            return
+        end
+    end
+
+    %% Transfer Function Equation
+    %  wavefront structure modified by the aperture.
+    tr = Wavefront_Structure(Beamtype,focal,Y,lambda,W0,varargin); 
+    %% Apply Phase Shift for Beam Steering
+    tr = Steering_Weight(freq,tr,Y,W0,dy,steering_angle,Beamtype,focal);
+    %% Determine Source Type and Configure Array
+    %  Initialization of electric field
+    E_maxtrix = zeros(res,z_length);
+    E = E.*tr.*M(:,1);
+    E_maxtrix(:,1) = E; % E_tx is stored
+    %% Generate Wavefronts    
+    for i = 2:z_length
+        E = M(:,i).*prop_RS_cal(E, H); % here, did the RS integrel
+        E_maxtrix(:,i) = E;
+    end
+end
+
+
+function tr = Steering_Weight(freq,tr,Y,W0,dy,steering_angle,Beamtype,focal)
+    [~,Array_up] = min(abs((Y - W0/2)));
+    [~,Array_down] = min(abs((Y - (-W0/2))));
+    %% Focused or airy beams
+    if(~strcmp(Beamtype,"Gaussian") && ~strcmp(Beamtype,"Bessel"))
+        %% the Airy and focused beams share the same steering/focusing vector
+        disp(strcat("Steering Angle = ", num2str(steering_angle)))
+        array_res = abs(Array_down - Array_up);
+        W = FocusedSteeringVector(freq,steering_angle,dy,array_res+1,focal);
+    % Gaussian or Bessel beams
+    elseif(strcmp(Beamtype,"Gaussian") || strcmp(Beamtype,"Bessel"))
+        c =  physconst('LightSpeed');
+        lambda = c./freq;
+        W = steervec(Y(Array_down:Array_up)'/lambda,[steering_angle;0]);
+    end
+    tr(Array_down:Array_up) = tr(Array_down:Array_up).*W;
+end
+
+
+function W = FocusedSteeringVector(freq,steer_angle,elemSpacing,numElems,focalRange)
+    c =  physconst('LightSpeed');
+    array = phased.ULA(numElems,elemSpacing);
+    SV = phased.FocusedSteeringVector('SensorArray',array,'PropagationSpeed',c);
+    W = SV(freq,[steer_angle;0],focalRange);
+end
+
+
+function tr = Wavefront_Structure(Beamtype,focal,Y,lambda,W0,varargin)
+    if(~isempty(varargin))
+        varargin = varargin{1};
+    end
+    space = " ";
+    %% Beam Transfer Function
+    if(strcmp(Beamtype,'Bessel'))
+        k = 2*pi/lambda;
+        alpha = varargin{1};
+        tr = exp(-1i*k*abs(Y)*sind(alpha));
+%         Zmax = W0/2*tand(alpha);
+%         disp(strcat('Zmax = ', num2str(Zmax)))
+    elseif(strcmp(Beamtype,'Gaussian'))
+        tr = ones(size(Y));
+    elseif(strcmp(Beamtype,'Gaussian_BFocusing'))
+        disp(strcat("Focal Point = ", num2str(focal),space, "m"))
+        tr = ones(size(Y));
+    elseif(strcmp(Beamtype,'Airy'))
+        %% cubic phase is parameterised by the curvature coefficient B
+        b = varargin{1};
+        c_ = (2*pi*b)^3; 
+        cubic = (1/3)*c_*(Y.^3); 
+        tr = exp(1i*(cubic));
+        % Explanation: When Beamtype is 'Airy', it calculates a complex exponential
+        % based on a cubic function of the input variable Y. This represents the phase 
+        % front of an Airy beam, which is characterized by its unique diffraction pattern.
+    end
+
+   %% Aperture Selection
+   y0 = 0;
+   aperture = aperture1D(Y,W0,y0);  
+   tr = tr.*aperture;
+end
+
+
+function u2 = prop_RS_cal(u1, H)
+%     Compute diffracted field with the Rayleigh-Sommerfeld propagation
+%     using the transfer function.
+    U1 = fftshift(fft(u1));
+    U2 = H.*U1;
+    u2 = ifft(ifftshift(U2));
+end
+
+
+function aperture = aperture1D(Grid,W0,y0)
+    aperture = zeros(size(Grid));
+    top_limit = W0/2 + y0;
+    bottom_limit = -W0/2 + y0;
+    [~,top_idx] = min(abs(top_limit - Grid));
+    [~,bottom_idx] = min(abs(bottom_limit - Grid));
+    idx = bottom_idx:top_idx;
+    aperture_size = length(idx);
+    aperture(idx) = ones(1,aperture_size);
+end
